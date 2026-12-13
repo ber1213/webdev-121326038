@@ -1,0 +1,371 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createMcpHandler } from '../mcp-server/server.js';
+import { createApp } from '../src/app.js';
+import { createAuthService } from '../src/services/authService.js';
+import { createBookingsService } from '../src/services/bookingsService.js';
+import {
+  ALLOWED_CLASS_TYPES,
+  defaultGeminiClient,
+  deterministicFallback,
+  suggestClassForLab,
+} from '../src/services/classSuggestionService.js';
+import { AppError } from '../src/services/errors.js';
+import { createLabsService } from '../src/services/labsService.js';
+import { createMemoryStore } from './helpers/memoryStore.js';
+
+function makeServices() {
+  const store = createMemoryStore();
+  const authService = createAuthService({
+    teachersData: store.teachersData,
+    sessionsData: store.sessionsData,
+  });
+  const labsService = createLabsService({
+    labsData: store.labsData,
+    bookingsData: store.bookingsData,
+  });
+  const bookingsService = createBookingsService({
+    labsData: store.labsData,
+    bookingsData: store.bookingsData,
+  });
+  return { store, authService, labsService, bookingsService };
+}
+
+test('authService handles invalid credentials, missing fields, logout, and Google linking rules', async () => {
+  const { authService, store } = makeServices();
+
+  await assert.rejects(() => authService.loginWithPassword({ email: '', password: '' }), { statusCode: 400 });
+  await assert.rejects(
+    () => authService.loginWithPassword({ email: 'nobody@tu-sofia.bg', password: 'pw' }),
+    { statusCode: 401 }
+  );
+  await assert.rejects(
+    () => authService.loginWithPassword({ email: 'teacher@tu-sofia.bg', password: 'wrong' }),
+    { statusCode: 401 }
+  );
+
+  const session = await authService.loginWithPassword({ email: 'teacher@tu-sofia.bg', password: 'password123' });
+  assert.equal((await authService.getTeacherForToken(session.token)).email, 'teacher@tu-sofia.bg');
+  assert.equal(await authService.getTeacherForToken(null), null);
+  assert.equal(await authService.getTeacherForToken('nonexistent-token'), null);
+
+  await authService.logout(null);
+  await authService.logout(session.token);
+  assert.equal(await authService.getTeacherForToken(session.token), null);
+
+  await assert.rejects(() => authService.loginWithGoogleProfile({}), { statusCode: 400 });
+  await assert.rejects(
+    () =>
+      authService.loginWithGoogleProfile({
+        googleId: 'g-unverified',
+        email: 'teacher@tu-sofia.bg',
+        emailVerified: false,
+      }),
+    { statusCode: 403 }
+  );
+
+  // Create new Google-only teacher
+  const created = await authService.loginWithGoogleProfile({
+    googleId: 'g-new-1',
+    email: 'newgoogle@tu-sofia.bg',
+    emailVerified: true,
+    name: '',
+  });
+  assert.equal(created.teacher.name, 'newgoogle');
+  assert.equal(store.teachers.length, 3);
+
+  // Returning Google user hits findByGoogleId branch
+  const returning = await authService.loginWithGoogleProfile({
+    googleId: 'g-new-1',
+    email: 'newgoogle@tu-sofia.bg',
+    emailVerified: true,
+    name: 'New Google',
+  });
+  assert.equal(returning.teacher.id, created.teacher.id);
+
+  // Google-only user cannot sign in with password
+  await assert.rejects(
+    () => authService.loginWithPassword({ email: 'newgoogle@tu-sofia.bg', password: 'password123' }),
+    { statusCode: 401 }
+  );
+
+  // exchangeGoogleCode error branches
+  await assert.rejects(
+    () =>
+      authService.exchangeGoogleCode({
+        code: 'c',
+        clientId: 'id',
+        clientSecret: 'sec',
+        redirectUri: 'http://localhost/cb',
+        fetchImpl: async () => ({ ok: false }),
+      }),
+    { statusCode: 401 }
+  );
+  await assert.rejects(
+    () =>
+      authService.exchangeGoogleCode({
+        code: 'c',
+        clientId: 'id',
+        clientSecret: 'sec',
+        redirectUri: 'http://localhost/cb',
+        fetchImpl: async (url) =>
+          url.includes('oauth2.googleapis.com')
+            ? { ok: true, json: async () => ({ access_token: 't' }) }
+            : { ok: false },
+      }),
+    { statusCode: 401 }
+  );
+});
+
+test('labsService validates labId, date, missing lab, and booked slot mapping', async () => {
+  const { labsService, bookingsService } = makeServices();
+  await assert.rejects(() => labsService.getLabDetails('abc', '2026-12-20'), { statusCode: 400 });
+  await assert.rejects(() => labsService.getLabDetails(1, null), { statusCode: 400 });
+  await assert.rejects(() => labsService.getLabDetails(1, 'bad-date'), { statusCode: 400 });
+  await assert.rejects(() => labsService.getLabDetails(999, '2026-12-20'), { statusCode: 404 });
+
+  await bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 10 });
+  const details = await labsService.getLabDetails(1, '2026-12-20');
+  const slot10 = details.slots.find((s) => s.slotHour === 10);
+  assert.equal(slot10.available, false);
+  assert.equal(slot10.bookedByTeacherId, 1);
+  assert.equal(slot10.bookedByName, 'Demo Teacher');
+
+  const s1 = await labsService.suggestClass(1, '2026-12-20');
+  assert.equal(s1.source, 'fallback');
+  const s2 = await labsService.suggestClass(1, '2026-12-20', { modelName: 'gemini-2.5-flash' });
+  assert.equal(s2.source, 'fallback');
+});
+
+test('bookingsService validates inputs, enforces owner-only cancellation, and handles 23505 race', async () => {
+  const { bookingsService } = makeServices();
+
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: 1, teacherId: null, bookingDate: '2026-12-20', slotHour: 9 }),
+    { statusCode: 401 }
+  );
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: -1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 9 }),
+    { statusCode: 400 }
+  );
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '20-12-2026', slotHour: 9 }),
+    { statusCode: 400 }
+  );
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 22 }),
+    { statusCode: 400 }
+  );
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: 999, teacherId: 1, bookingDate: '2026-12-20', slotHour: 9 }),
+    { statusCode: 404 }
+  );
+
+  const created = await bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 9 });
+
+  await assert.rejects(() => bookingsService.cancelBooking({ bookingId: created.id, teacherId: null }), {
+    statusCode: 401,
+  });
+  await assert.rejects(() => bookingsService.cancelBooking({ bookingId: 'bad', teacherId: 1 }), {
+    statusCode: 400,
+  });
+  await assert.rejects(() => bookingsService.cancelBooking({ bookingId: 999, teacherId: 1 }), {
+    statusCode: 404,
+  });
+  await assert.rejects(() => bookingsService.cancelBooking({ bookingId: created.id, teacherId: 2 }), {
+    statusCode: 403,
+  });
+
+  // Simulate DB unique violation (23505) and unexpected DB error
+  const racingService = createBookingsService({
+    labsData: { async getLabById() { return { id: 1 }; } },
+    bookingsData: {
+      async listBookingsForLabDate() { return []; },
+      async createBooking() {
+        const err = new Error('dup');
+        err.code = '23505';
+        throw err;
+      },
+    },
+  });
+  await assert.rejects(
+    () => racingService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 10 }),
+    { statusCode: 409 }
+  );
+
+  const brokenService = createBookingsService({
+    labsData: { async getLabById() { return { id: 1 }; } },
+    bookingsData: {
+      async listBookingsForLabDate() { return []; },
+      async createBooking() {
+        throw new Error('db down');
+      },
+    },
+  });
+  await assert.rejects(
+    () => brokenService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 10 }),
+    { message: 'db down' }
+  );
+});
+
+test('classSuggestionService uses fake client, validates output, handles timeout, missing key, and fallbacks', async () => {
+  await assert.rejects(() => suggestClassForLab(null), AppError);
+
+  const labWithPcsLarge = { labNumber: 'C305', seatCapacity: 30, hasPcs: true, hasProjector: true, hasLargeScreen: false, hasWifi: false };
+  const labWithPcsSmall = { labNumber: 'B101', seatCapacity: 20, hasPcs: true, hasProjector: false, hasLargeScreen: false, hasWifi: true };
+  const labWithProjector = { labNumber: 'B202', seatCapacity: 18, hasPcs: false, hasProjector: true, hasLargeScreen: false, hasWifi: true };
+  const labWithScreen = { labNumber: 'B203', seatCapacity: 18, hasPcs: false, hasProjector: false, hasLargeScreen: true, hasWifi: true };
+  const labPlain = { labNumber: 'A100', seatCapacity: 15, hasPcs: false, hasProjector: false, hasLargeScreen: false, hasWifi: false };
+
+  assert.equal(deterministicFallback(labWithPcsLarge), 'Computer Lab Exercise');
+  assert.equal(deterministicFallback(labWithPcsSmall), 'Workshop / Group Project');
+  assert.equal(deterministicFallback(labWithProjector), 'Multimedia Presentation');
+  assert.equal(deterministicFallback(labWithScreen), 'Multimedia Presentation');
+  assert.equal(deterministicFallback(labPlain), 'Lecture / Seminar');
+
+  // Missing API key / omitted options -> fallback
+  const noOpts = await suggestClassForLab(labWithPcsLarge);
+  assert.equal(noOpts.source, 'fallback');
+  const noKey = await suggestClassForLab(labWithPcsLarge, { apiKey: '' });
+  assert.equal(noKey.source, 'fallback');
+  assert.equal(noKey.suggestion, null);
+
+  // Valid model response
+  const ok = await suggestClassForLab(labWithPcsLarge, {
+    apiKey: 'fake-key',
+    client: async () => ALLOWED_CLASS_TYPES[0],
+  });
+  assert.equal(ok.source, 'model');
+  assert.equal(ok.suggestion, ALLOWED_CLASS_TYPES[0]);
+
+  // Unrecognized model response -> fallback
+  const invalid = await suggestClassForLab(labWithPcsLarge, {
+    apiKey: 'fake-key',
+    client: async () => 'Underwater Basket Weaving',
+  });
+  assert.equal(invalid.source, 'fallback');
+  assert.equal(invalid.suggestion, null);
+
+  // Timeout / error -> fallback
+  const failed = await suggestClassForLab(labWithPcsLarge, {
+    apiKey: 'fake-key',
+    timeoutMs: 10,
+    client: async (_prompt, { signal }) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+  });
+  assert.equal(failed.source, 'fallback');
+
+  // defaultGeminiClient success & error paths with mocked global fetch
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: 'Lecture / Seminar' }] } }] }),
+    });
+    const text = await defaultGeminiClient('hi', { apiKey: 'k' });
+    assert.equal(text, 'Lecture / Seminar');
+
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: '' }] } }] }) });
+    assert.equal(await defaultGeminiClient('hi', { apiKey: 'k', modelName: 'gemini-2.5-flash' }), '');
+
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+    assert.equal(await defaultGeminiClient('hi', { apiKey: 'k', modelName: 'gemini-2.5-flash' }), '');
+
+    globalThis.fetch = async () => ({ ok: false, status: 429 });
+    await assert.rejects(() => defaultGeminiClient('hi', { apiKey: 'k' }), { message: 'Gemini API returned 429' });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('MCP handler supports lab_list, lab_availability, and requires MCP_TOKEN for lab_booking', async () => {
+  const { authService, labsService, bookingsService } = makeServices();
+  const handle = createMcpHandler({ authService, labsService, bookingsService });
+
+  const listReply = await handle({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'lab_list', arguments: {} },
+  });
+  assert.equal(listReply.result.isError, false);
+  assert.equal(JSON.parse(listReply.result.content[0].text).length, 3);
+
+  const availReply = await handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'lab_availability', arguments: { labId: 1, date: '2026-12-22' } },
+  });
+  assert.equal(availReply.result.isError, false);
+
+  const unauthBooking = await handle(
+    {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'lab_booking', arguments: { labId: 1, date: '2026-12-22', slotHour: 10 } },
+    },
+    null
+  );
+  assert.equal(unauthBooking.result.isError, true);
+});
+
+test('HTTP routes handle health, auth, suggest-class, and Google OAuth callback', async () => {
+  const { authService, labsService, bookingsService } = makeServices();
+  const app = createApp({
+    authService,
+    labsService,
+    bookingsService,
+    config: {
+      geminiApiKey: 'fake-key',
+      modelClient: async () => 'Workshop / Group Project',
+      googleClientId: 'cid',
+      googleClientSecret: 'csecret',
+      publicBaseUrl: 'http://localhost:3000',
+      fetchImpl: async (url) => {
+        if (url.includes('oauth2.googleapis.com')) {
+          return { ok: true, json: async () => ({ access_token: 'tok' }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({ sub: 'g-1', email: 'teacher@tu-sofia.bg', email_verified: true, name: 'Demo' }),
+        };
+      },
+    },
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const health = await fetch(`${baseUrl}/health`);
+    assert.equal(health.status, 200);
+
+    const unauthApi = await fetch(`${baseUrl}/api/labs`);
+    assert.equal(unauthApi.status, 401);
+
+    const oauthCallback = await fetch(`${baseUrl}/api/auth/google/callback?code=abc`, { redirect: 'manual' });
+    assert.equal(oauthCallback.status, 302);
+    const cookie = oauthCallback.headers.get('set-cookie').split(';')[0];
+
+    const me = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: cookie } });
+    assert.equal(me.status, 200);
+
+    const suggest = await fetch(`${baseUrl}/api/labs/1/suggest-class`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ date: '2026-12-22' }),
+    });
+    assert.equal(suggest.status, 200);
+    const suggestBody = await suggest.json();
+    assert.equal(suggestBody.suggestion, 'Workshop / Group Project');
+
+    const logout = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
+    assert.equal(logout.status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

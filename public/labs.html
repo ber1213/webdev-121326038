@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Labs · Le_Booker-v1</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-bar">
+      <a class="brand" href="/labs">Le_Booker-v1</a>
+      <div class="header-actions">
+        <button type="button" class="btn btn-secondary" id="theme-toggle">Toggle theme</button>
+        <button type="button" class="btn btn-secondary" id="logout-btn">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <h1>Available Labs</h1>
+    <div id="status-banner" class="banner banner-info" role="status" aria-live="polite">Loading labs...</div>
+    <section id="labs-grid" class="grid" aria-live="polite"></section>
+  </main>
+
+  <script type="module" src="/labs.js"></script>
+</body>
+</html>

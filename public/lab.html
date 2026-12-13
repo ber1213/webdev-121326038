@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lab Details · Le_Booker-v1</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-bar">
+      <a class="brand" href="/labs">Le_Booker-v1</a>
+      <div class="header-actions">
+        <a class="btn btn-secondary" href="/labs">All labs</a>
+        <button type="button" class="btn btn-secondary" id="theme-toggle">Toggle theme</button>
+        <button type="button" class="btn btn-secondary" id="logout-btn">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container stack">
+    <div id="status-banner" class="banner banner-info" role="status" aria-live="polite">Loading lab details...</div>
+
+    <section class="card stack" id="lab-info">
+      <h1 id="lab-title">Lab</h1>
+      <p class="muted" id="lab-capacity">Seat capacity: —</p>
+      <ul class="specs-list" id="lab-specs"></ul>
+    </section>
+
+    <section class="card stack" aria-labelledby="ai-heading">
+      <h2 id="ai-heading">Class Type Suggestion</h2>
+      <p class="muted">Optional AI helper based on lab capacity and hardware. Suggestions are never saved automatically.</p>
+      <div>
+        <button type="button" class="btn btn-secondary" id="suggest-btn">Suggest suited class type</button>
+      </div>
+      <div id="ai-status" class="banner hidden" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card stack" aria-labelledby="slots-heading">
+      <div class="header-bar">
+        <h2 id="slots-heading">1-Hour Timeslots</h2>
+        <div class="form-group" style="min-width: 200px;">
+          <label for="booking-date">Date</label>
+          <input id="booking-date" type="date">
+        </div>
+      </div>
+      <div id="slots-list" class="slots-list"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/lab.js"></script>
+</body>
+</html>
