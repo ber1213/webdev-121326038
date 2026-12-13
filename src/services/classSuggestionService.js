@@ -53,7 +53,7 @@ export async function defaultGeminiClient(prompt, { apiKey, modelName, signal })
  */
 export async function suggestClassForLab(
   lab,
-  { apiKey, modelName = 'gemini-2.5-flash', timeoutMs = 4000, client = defaultGeminiClient } = {}
+  { apiKey, modelName = 'gemini-2.5-flash', timeoutMs = 10000, client = defaultGeminiClient } = {}
 ) {
   if (!lab) {
     throw new AppError(400, 'INVALID_LAB', 'Lab details are required.');
