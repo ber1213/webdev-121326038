@@ -121,6 +121,8 @@ test('runMigrations applies pending SQL migrations in order', async () => {
 
   await runMigrations(pool, path.resolve('migrations'));
   const appliedInserts = pool.calls.filter((c) => c.sql.includes('INSERT INTO schema_migrations'));
-  assert.equal(appliedInserts.length, 1);
-  assert.equal(appliedInserts[0].params[0], '002_create_teachers_and_bookings.sql');
+  assert.deepEqual(
+    appliedInserts.map((c) => c.params[0]),
+    ['002_create_teachers_and_bookings.sql', '003_seed_second_teacher.sql']
+  );
 });

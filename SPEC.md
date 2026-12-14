@@ -53,14 +53,16 @@ Plain HTML, CSS, and vanilla JavaScript served by Express (`public/`). Three scr
 ## Architecture
 <!-- Exercise 3. One request traced through every layer, naming the file for each one,
      plus one place where your own code does not match this layering. -->
-Tracing `POST /api/bookings` (a teacher booking a 1-hour lab timeslot):
-1. **HTTP Route (`src/routes/bookingsRoutes.js`)**: Reads `{ labId, bookingDate, slotHour }` from `req.body` and `req.teacher?.id` from the session middleware in `src/app.js`, calls `bookingsService.bookLab(...)`, and returns `201` on success or passes `AppError` (`400`/`401`/`404`/`409`) to the Express error handler.
-2. **Service (`src/services/bookingsService.js`)**: Validates the teacher ID, lab ID, date format, and slot hour (`8..17`), verifies the lab exists via `labsData.getLabById`, checks for an existing booking, and throws `AppError(409, 'ALREADY_BOOKED', 'This lab is already booked')` on conflict.
-3. **Data (`src/data/bookingsData.js`)**: Executes the parameterized `INSERT INTO booked ... RETURNING ...` SQL query against PostgreSQL via the `pg` pool (`src/data/db.js`).
+Tracing `POST /api/bookings` (a teacher booking a 1-hour lab timeslot) from the browser to the database and back:
+1. **Browser View (`public/lab.html`)**: Renders the lab details, date picker (`#booking-date`), `#slots-list`, and `#status-banner`.
+2. **Browser State & REST Call (`public/lab.js`)**: Holds page state (`currentTeacherId`, `dateInput.value`, `labId`); `bookSlot()` sends `POST /api/bookings` via `fetch`, then refreshes state via `loadLabDetails()` (`GET /api/labs/:id`) and updates the DOM (`renderSlots`, `showBanner`).
+3. **Middleware & HTTP Route (`src/app.js`, `src/routes/bookingsRoutes.js`)**: `src/app.js` resolves `req.teacher` via `authService.getTeacherForToken` and enforces `requireApiAuth` (`401` if signed out). `src/routes/bookingsRoutes.js` reads `{ labId, bookingDate, slotHour }`, calls `bookingsService.bookLab(...)`, and returns `201` (or passes `AppError` to the Express error handler).
+4. **Service (`src/services/bookingsService.js`)**: Validates the teacher ID, lab ID, date format, and slot hour (`8..17`), verifies the lab exists via `labsData.getLabById`, checks for an existing booking, and throws `AppError(409, 'ALREADY_BOOKED', 'This lab is already booked')` on conflict (and enforces owner-only `403` in `cancelBooking`).
+5. **Data (`src/data/bookingsData.js`)**: Executes the parameterized `INSERT INTO booked ... RETURNING ...` SQL query against PostgreSQL via the `pg` pool (`src/data/db.js`).
 
-MCP requests (`mcp-server/server.js`) follow the same boundary: `lab_booking` authenticates `MCP_TOKEN` via `authService` and calls `bookingsService.bookLab(...)` directly without touching SQL.
+MCP requests (`mcp-server/server.js`) enter at the service layer: `lab_booking` authenticates `MCP_TOKEN` via `authService.getTeacherForToken` and calls `bookingsService.bookLab(...)` directly without writing SQL.
 
-One place that does not strictly match `routes/ -> services/ -> data/`: `src/routes/labsRoutes.js` calls `suggestClassForLab` directly (a stateless service function in `src/services/classSuggestionService.js` that has no `data/` dependency) after fetching the lab through `labsService`.
+Where the codebase does not strictly follow `routes/ -> services/ -> data/`: `src/services/classSuggestionService.js` (`suggestClassForLab`) has no `data/` file because it reads no database table (only calls Gemini / deterministic fallback), and `src/routes/authRoutes.js` (`GET /me`) returns `req.teacher` directly because `src/app.js` already resolved the session in middleware. Both are intentional and kept as-is to avoid empty pass-through wrappers.
 
 ## Acceptance criteria
 <!-- Every criterion carries an id. A test proves it by naming that id in its title, for example
