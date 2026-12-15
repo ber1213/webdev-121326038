@@ -1,11 +1,11 @@
 import { AppError } from './errors.js';
-import { isValidDateString, VALID_SLOTS } from './labsService.js';
+import { isSlotInPast, isValidDateString, VALID_SLOTS } from './labsService.js';
 
 /**
  * Bookings service: booking and cancelling 1-hour lab timeslots.
  * Ownership and conflict rules live here, not in HTTP routes or MCP tools.
  */
-export function createBookingsService({ labsData, bookingsData }) {
+export function createBookingsService({ labsData, bookingsData, now = () => new Date() }) {
   return {
     async bookLab({ labId, teacherId, bookingDate, slotHour }) {
       if (!teacherId) {
@@ -21,6 +21,9 @@ export function createBookingsService({ labsData, bookingsData }) {
       }
       if (!VALID_SLOTS.includes(parsedHour)) {
         throw new AppError(400, 'INVALID_SLOT', 'Timeslot must be a valid 1-hour block between 08:00 and 18:00.');
+      }
+      if (isSlotInPast(bookingDate, parsedHour, now())) {
+        throw new AppError(400, 'PAST_TIMESLOT', 'Cannot book a timeslot that has already passed.');
       }
 
       const lab = await labsData.getLabById(parsedLabId);

@@ -1,6 +1,6 @@
 import { defaultGeminiChatClient } from './classSuggestionService.js';
 import { AppError } from './errors.js';
-import { isValidDateString, VALID_SLOTS } from './labsService.js';
+import { formatLocalDate, isValidDateString, VALID_SLOTS } from './labsService.js';
 
 /**
  * Add days to a YYYY-MM-DD date string in UTC.
@@ -79,6 +79,13 @@ function sanitizeHistory(history) {
     }));
 }
 
+function unavailableSlotMessage(labNumber, bookingDate, slot) {
+  if (slot.past) {
+    return `Cannot book ${slot.label} on ${bookingDate} because that timeslot has already passed.`;
+  }
+  return `Lab ${labNumber} is already booked at ${slot.label} on ${bookingDate}.`;
+}
+
 /**
  * Re-check a model-proposed booking action against live lab/slot data.
  */
@@ -103,7 +110,7 @@ export async function verifyProposedBooking(action, labsService) {
       return {
         valid: false,
         proposedAction: null,
-        note: `Lab ${details.lab.labNumber} is already booked at ${slot.label} on ${bookingDate}.`,
+        note: unavailableSlotMessage(details.lab.labNumber, bookingDate, slot),
       };
     }
     return {
@@ -147,7 +154,7 @@ function buildFallbackReply({ text, labs, targetLab, targetDate, schedulesByLabI
     const slot = schedule.slots.find((s) => s.slotHour === slotHour);
     if (!slot.available) {
       return {
-        reply: `Lab ${targetLab.labNumber} is already booked at ${slot.label} on ${targetDate}.`,
+        reply: unavailableSlotMessage(targetLab.labNumber, targetDate, slot),
         proposedAction: null,
         source: 'fallback',
         reason,
@@ -208,7 +215,7 @@ export function createChatService({ labsService }) {
         throw new AppError(400, 'INVALID_MESSAGE', 'Please enter a message between 1 and 500 characters.');
       }
 
-      const todayStr = options.today || new Date().toISOString().slice(0, 10);
+      const todayStr = options.today || formatLocalDate();
       const targetDate = resolveTargetDate(text, context?.date, todayStr);
       const labs = await labsService.listLabs();
       const targetLab = findLabInMessage(text, labs, context?.labId);

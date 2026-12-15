@@ -14,9 +14,29 @@ export function isValidDateString(value) {
 }
 
 /**
+ * Format a Date as YYYY-MM-DD in local time.
+ */
+export function formatLocalDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Return true when a 1-hour slot starting at slotHour on bookingDate has already started/passed.
+ */
+export function isSlotInPast(bookingDate, slotHour, now = new Date()) {
+  const today = formatLocalDate(now);
+  if (bookingDate < today) return true;
+  if (bookingDate > today) return false;
+  return slotHour <= now.getHours();
+}
+
+/**
  * Labs service: listing labs and computing available 1-hour timeslots.
  */
-export function createLabsService({ labsData, bookingsData }) {
+export function createLabsService({ labsData, bookingsData, now = () => new Date() }) {
   return {
     async listLabs() {
       return labsData.listLabs();
@@ -37,12 +57,15 @@ export function createLabsService({ labsData, bookingsData }) {
       const bookings = await bookingsData.listBookingsForLabDate(id, bookingDate);
       const byHour = new Map(bookings.map((b) => [b.slotHour, b]));
 
+      const currentNow = now();
       const slots = VALID_SLOTS.map((slotHour) => {
         const booking = byHour.get(slotHour);
+        const past = isSlotInPast(bookingDate, slotHour, currentNow);
         return {
           slotHour,
           label: formatSlotLabel(slotHour),
-          available: !booking,
+          available: !booking && !past,
+          past,
           bookingId: booking ? booking.id : null,
           bookedByTeacherId: booking ? booking.teacherId : null,
           bookedByName: booking ? booking.teacherName : null,

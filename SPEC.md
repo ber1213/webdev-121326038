@@ -82,6 +82,7 @@ Where the codebase does not strictly follow `routes/ -> services/ -> data/`: `sr
 - [AC-10] A user who opens `/labs` without signing in lands on `/login` instead.
 - [AC-11] After signing in with a seeded account, `/labs` shows the list of labs, each with its number, specs and available timeslots.
 - [AC-12] Deleting a booking row in the database and reloading `/labs` removes that booking the lab.
+- [AC-13] Booking a timeslot that has already passed is refused with 400 ("Cannot book a timeslot that has already passed.") via the HTTP API and MCP `lab_booking`, and no row appears in `booked`.
 
 ## Traceability
 <!-- Filled in from Exercise 3 onward: each AC id, and the test that names it. -->
@@ -99,6 +100,7 @@ Where the codebase does not strictly follow `routes/ -> services/ -> data/`: `sr
 | AC-10 | `tests/acceptance.test.js` (`AC-10 A user who opens /labs without signing in lands on /login instead`) |
 | AC-11 | `tests/acceptance.test.js` (`AC-11 After signing in with seeded account, /labs shows labs with number, specs, and available timeslots`) |
 | AC-12 | `tests/acceptance.test.js` (`AC-12 Deleting a booking row in the database and reloading /labs removes that booking`) |
+| AC-13 | `tests/acceptance.test.js` (`AC-13 Booking a timeslot that has already passed is refused with 400 via API and MCP, and no row appears in booked`) |
 
 ## Spec vs result
 <!-- After the agent builds the slice: which criteria passed, which it missed or reinterpreted, and what you changed in this spec because of it. -->

@@ -13,10 +13,10 @@ import {
   suggestClassForLab,
 } from '../src/services/classSuggestionService.js';
 import { AppError } from '../src/services/errors.js';
-import { createLabsService } from '../src/services/labsService.js';
+import { createLabsService, formatLocalDate, isSlotInPast } from '../src/services/labsService.js';
 import { createMemoryStore } from './helpers/memoryStore.js';
 
-function makeServices() {
+function makeServices(now = () => new Date(2026, 11, 15, 7, 30, 0)) {
   const store = createMemoryStore();
   const authService = createAuthService({
     teachersData: store.teachersData,
@@ -25,10 +25,12 @@ function makeServices() {
   const labsService = createLabsService({
     labsData: store.labsData,
     bookingsData: store.bookingsData,
+    now,
   });
   const bookingsService = createBookingsService({
     labsData: store.labsData,
     bookingsData: store.bookingsData,
+    now,
   });
   return { store, authService, labsService, bookingsService };
 }
@@ -137,10 +139,30 @@ test('labsService validates labId, date, missing lab, and booked slot mapping', 
   assert.equal(s1.source, 'fallback');
   const s2 = await labsService.suggestClass(1, '2026-12-20', { modelName: 'gemini-2.5-flash' });
   assert.equal(s2.source, 'fallback');
+
+  // Past-date & past-hour checks using explicit clock
+  const midday = new Date(2026, 11, 15, 11, 15, 0);
+  assert.equal(formatLocalDate(midday), '2026-12-15');
+  assert.equal(isSlotInPast('2026-12-14', 17, midday), true);
+  assert.equal(isSlotInPast('2026-12-16', 8, midday), false);
+  assert.equal(isSlotInPast('2026-12-15', 11, midday), true);
+  assert.equal(isSlotInPast('2026-12-15', 12, midday), false);
+  assert.equal(typeof isSlotInPast('2000-01-01', 8), 'boolean');
+
+  const middayLabs = createLabsService({
+    labsData: makeServices().store.labsData,
+    bookingsData: makeServices().store.bookingsData,
+    now: () => midday,
+  });
+  const todayDetails = await middayLabs.getLabDetails(1, '2026-12-15');
+  assert.equal(todayDetails.slots.find((s) => s.slotHour === 11).past, true);
+  assert.equal(todayDetails.slots.find((s) => s.slotHour === 11).available, false);
+  assert.equal(todayDetails.slots.find((s) => s.slotHour === 12).past, false);
+  assert.equal(todayDetails.slots.find((s) => s.slotHour === 12).available, true);
 });
 
-test('bookingsService validates inputs, enforces owner-only cancellation, and handles 23505 race', async () => {
-  const { bookingsService } = makeServices();
+test('bookingsService validates inputs, enforces owner-only cancellation, rejects past slots, and handles 23505 race', async () => {
+  const { bookingsService } = makeServices(() => new Date(2026, 11, 15, 11, 15, 0));
 
   await assert.rejects(
     () => bookingsService.bookLab({ labId: 1, teacherId: null, bookingDate: '2026-12-20', slotHour: 9 }),
@@ -157,6 +179,14 @@ test('bookingsService validates inputs, enforces owner-only cancellation, and ha
   await assert.rejects(
     () => bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 22 }),
     { statusCode: 400 }
+  );
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-14', slotHour: 15 }),
+    { statusCode: 400, code: 'PAST_TIMESLOT' }
+  );
+  await assert.rejects(
+    () => bookingsService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-15', slotHour: 11 }),
+    { statusCode: 400, code: 'PAST_TIMESLOT' }
   );
   await assert.rejects(
     () => bookingsService.bookLab({ labId: 999, teacherId: 1, bookingDate: '2026-12-20', slotHour: 9 }),
@@ -189,6 +219,7 @@ test('bookingsService validates inputs, enforces owner-only cancellation, and ha
         throw err;
       },
     },
+    now: () => new Date(2026, 11, 15, 7, 30, 0),
   });
   await assert.rejects(
     () => racingService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 10 }),
@@ -203,6 +234,7 @@ test('bookingsService validates inputs, enforces owner-only cancellation, and ha
         throw new Error('db down');
       },
     },
+    now: () => new Date(2026, 11, 15, 7, 30, 0),
   });
   await assert.rejects(
     () => brokenService.bookLab({ labId: 1, teacherId: 1, bookingDate: '2026-12-20', slotHour: 10 }),
@@ -416,6 +448,29 @@ test('chatService handles validation, read+confirm-to-book, verification, and fa
   assert.equal(modelConflict.source, 'model');
   assert.equal(modelConflict.proposedAction, null);
   assert.match(modelConflict.reply, /already booked/);
+
+  // Past slot rejection in chat fallback and model verification
+  const pastFallback = await chatService.reply(
+    { teacherId: 1, message: 'Book C305 at 10:00 on 2026-12-14' },
+    { today: '2026-12-15' }
+  );
+  assert.equal(pastFallback.proposedAction, null);
+  assert.match(pastFallback.reply, /already passed/);
+
+  const pastModel = await chatService.reply(
+    { teacherId: 1, message: 'Book C305 at 10:00 on 2026-12-14' },
+    {
+      apiKey: 'fake-key',
+      today: '2026-12-15',
+      chatClient: async () =>
+        JSON.stringify({
+          reply: 'Checking that slot.',
+          action: { type: 'book', labId: 3, bookingDate: '2026-12-14', slotHour: 10 },
+        }),
+    }
+  );
+  assert.equal(pastModel.proposedAction, null);
+  assert.match(pastModel.reply, /already passed/);
 
   const invalidJsonReply = await chatService.reply(
     { teacherId: 1, message: 'Hello' },

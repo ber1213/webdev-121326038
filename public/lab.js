@@ -24,7 +24,17 @@ logoutBtn?.addEventListener('click', async () => {
   window.location.href = '/login';
 });
 
-dateInput.value = new Date().toISOString().slice(0, 10);
+function todayLocalDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+const todayDate = todayLocalDate();
+dateInput.value = todayDate;
+dateInput.min = todayDate;
 
 let currentTeacherId = null;
 
@@ -79,9 +89,13 @@ function renderSlots(slots) {
     slotLabel.textContent = slot.label;
     const statusText = document.createElement('span');
     statusText.className = 'muted';
-    statusText.textContent = slot.available
-      ? 'Available'
-      : `Booked by ${slot.bookedByName || 'a teacher'}`;
+    if (slot.available) {
+      statusText.textContent = 'Available';
+    } else if (slot.bookingId) {
+      statusText.textContent = `Booked by ${slot.bookedByName || 'a teacher'}`;
+    } else {
+      statusText.textContent = 'Passed';
+    }
     info.append(slotLabel, document.createTextNode(' '), statusText);
     row.appendChild(info);
 

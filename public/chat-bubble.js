@@ -22,7 +22,9 @@ function getPageContext() {
   const parts = window.location.pathname.split('/').filter(Boolean);
   const labId = parts[0] === 'labs' && parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : null;
   const dateInput = document.getElementById('booking-date');
-  const date = dateInput?.value || new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const date = dateInput?.value || localToday;
   return { labId, date };
 }
 
