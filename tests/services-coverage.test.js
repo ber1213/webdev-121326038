@@ -4,8 +4,10 @@ import { createMcpHandler } from '../mcp-server/server.js';
 import { createApp } from '../src/app.js';
 import { createAuthService } from '../src/services/authService.js';
 import { createBookingsService } from '../src/services/bookingsService.js';
+import { createChatService, extractSlotHour, findLabInMessage, resolveTargetDate, verifyProposedBooking } from '../src/services/chatService.js';
 import {
   ALLOWED_CLASS_TYPES,
+  defaultGeminiChatClient,
   defaultGeminiClient,
   deterministicFallback,
   suggestClassForLab,
@@ -275,9 +277,188 @@ test('classSuggestionService uses fake client, validates output, handles timeout
 
     globalThis.fetch = async () => ({ ok: false, status: 429 });
     await assert.rejects(() => defaultGeminiClient('hi', { apiKey: 'k' }), { message: 'Gemini API returned 429' });
+
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: '{"reply":"Hi","action":null}' }] } }] }),
+    });
+    const chatRaw = await defaultGeminiChatClient(
+      { systemPrompt: 'sys', contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+      { apiKey: 'k' }
+    );
+    assert.equal(chatRaw, '{"reply":"Hi","action":null}');
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('chatService handles validation, read+confirm-to-book, verification, and fallbacks', async () => {
+  const { store, labsService, bookingsService } = makeServices();
+  const chatService = createChatService({ labsService });
+
+  await assert.rejects(() => chatService.reply({ teacherId: null, message: 'hi' }), { statusCode: 401 });
+  await assert.rejects(() => chatService.reply({ teacherId: 1, message: '   ' }), { statusCode: 400 });
+  await assert.rejects(() => chatService.reply({ teacherId: 1, message: null }), { statusCode: 400 });
+  await assert.rejects(() => chatService.reply({ teacherId: 1, message: 'a'.repeat(501) }), { statusCode: 400 });
+
+  // Helper unit checks
+  assert.equal(resolveTargetDate('check 2026-12-25', '2026-12-20', '2026-12-15'), '2026-12-25');
+  assert.equal(resolveTargetDate('check tomorrow', '2026-12-20', '2026-12-15'), '2026-12-16');
+  assert.equal(resolveTargetDate('check this', '2026-12-20', '2026-12-15'), '2026-12-20');
+  assert.equal(resolveTargetDate('check this', 'bad-date', '2026-12-15'), '2026-12-15');
+
+  const labs = await labsService.listLabs();
+  assert.equal(findLabInMessage('lab #2', labs, null)?.id, 2);
+  assert.equal(findLabInMessage('lab 999', labs, 1)?.id, 1);
+  assert.equal(findLabInMessage('hello', labs, null), null);
+  assert.equal(extractSlotHour('at 14'), 14);
+  assert.equal(extractSlotHour('at 23'), null);
+  assert.equal(extractSlotHour('no time'), null);
+
+  // verifyProposedBooking edge cases
+  assert.equal((await verifyProposedBooking(null, labsService)).valid, false);
+  assert.equal((await verifyProposedBooking({ type: 'book', labId: 1 }, labsService)).valid, false);
+  assert.equal((await verifyProposedBooking({ type: 'book', labId: 0, bookingDate: '2026-12-20', slotHour: 10 }, labsService)).valid, false);
+  assert.equal((await verifyProposedBooking({ type: 'book', labId: 999, bookingDate: '2026-12-20', slotHour: 10 }, labsService)).valid, false);
+
+  // Fallback without API key: general catalog, lab availability, booking proposal, booked slot, missing details
+  const catalogFallback = await chatService.reply({ teacherId: 1, message: 'List labs', context: null }, { today: '2026-12-20' });
+  assert.equal(catalogFallback.source, 'fallback');
+  assert.equal(catalogFallback.proposedAction, null);
+  assert.match(catalogFallback.reply, /C305/);
+
+  const labFallback = await chatService.reply(
+    { teacherId: 1, message: 'What is free in C305?' },
+    { today: '2026-12-20', apiKey: '' }
+  );
+  assert.equal(labFallback.source, 'fallback');
+  assert.match(labFallback.reply, /08:00–09:00/);
+
+  const incompleteBook = await chatService.reply(
+    { teacherId: 1, message: 'Please book a lab' },
+    { today: '2026-12-20' }
+  );
+  assert.equal(incompleteBook.proposedAction, null);
+
+  const incompleteBookMissingHour = await chatService.reply(
+    { teacherId: 1, message: 'Please book C305' },
+    { today: '2026-12-20' }
+  );
+  assert.equal(incompleteBookMissingHour.proposedAction, null);
+
+  const bookProposalFallback = await chatService.reply(
+    { teacherId: 1, message: 'Book C305 at 14:00 on 2026-12-20' },
+    { today: '2026-12-20' }
+  );
+  assert.equal(bookProposalFallback.proposedAction?.type, 'book');
+  assert.equal(bookProposalFallback.proposedAction?.slotHour, 14);
+
+  // Book C305 (id=3) at 14:00 and test conflict + fully-booked fallback
+  await bookingsService.bookLab({ labId: 3, teacherId: 1, bookingDate: '2026-12-20', slotHour: 14 });
+  const bookedConflictFallback = await chatService.reply(
+    { teacherId: 1, message: 'Reserve C305 at 14:00 on 2026-12-20' },
+    { today: '2026-12-20' }
+  );
+  assert.equal(bookedConflictFallback.proposedAction, null);
+  assert.match(bookedConflictFallback.reply, /already booked/i);
+
+  for (const h of [8, 9, 10, 11, 12, 13, 15, 16, 17]) {
+    await bookingsService.bookLab({ labId: 3, teacherId: 1, bookingDate: '2026-12-20', slotHour: h });
+  }
+  const fullDayFallback = await chatService.reply(
+    { teacherId: 1, message: 'Any slots in C305 on 2026-12-20?' },
+    { today: '2026-12-20' }
+  );
+  assert.match(fullDayFallback.reply, /No free timeslots remain/);
+
+  // Model mode: valid read + valid confirm-to-book + booked slot rejection + invalid JSON + timeout
+  let capturedPayload = null;
+  const modelBook = await chatService.reply(
+    {
+      teacherId: 1,
+      message: 'Book B101 at 10:00',
+      history: [
+        null,
+        { role: 'user', text: 'Hi' },
+        { role: 'assistant', text: 'Hello! How can I help?' },
+      ],
+      context: { labId: 1, date: '2026-12-20' },
+    },
+    {
+      apiKey: 'fake-key',
+      today: '2026-12-20',
+      chatClient: async (payload) => {
+        capturedPayload = payload;
+        return JSON.stringify({
+          reply: 'Lab B101 is free at 10:00.',
+          action: { type: 'book', labId: 1, bookingDate: '2026-12-20', slotHour: 10 },
+        });
+      },
+    }
+  );
+  assert.equal(modelBook.source, 'model');
+  assert.equal(modelBook.proposedAction?.labNumber, 'B101');
+  assert.equal(capturedPayload.contents.length, 3);
+  assert.equal(capturedPayload.contents[1].role, 'model');
+
+  const modelConflict = await chatService.reply(
+    { teacherId: 1, message: 'Book C305 at 14:00 on 2026-12-20', history: 'not-array' },
+    {
+      apiKey: 'fake-key',
+      today: '2026-12-20',
+      chatClient: async () =>
+        JSON.stringify({
+          reply: 'Trying to book.',
+          action: { type: 'book', labId: 3, bookingDate: '2026-12-20', slotHour: 14 },
+        }),
+    }
+  );
+  assert.equal(modelConflict.source, 'model');
+  assert.equal(modelConflict.proposedAction, null);
+  assert.match(modelConflict.reply, /already booked/);
+
+  const invalidJsonReply = await chatService.reply(
+    { teacherId: 1, message: 'Hello' },
+    { apiKey: 'fake-key', today: '2026-12-20', chatClient: async () => 'not json' }
+  );
+  assert.equal(invalidJsonReply.source, 'fallback');
+
+  const emptyReplyJson = await chatService.reply(
+    { teacherId: 1, message: 'Hello' },
+    { apiKey: 'fake-key', today: '2026-12-20', chatClient: async () => '{"reply":"  "}' }
+  );
+  assert.equal(emptyReplyJson.source, 'fallback');
+
+  const timeoutReply = await chatService.reply(
+    { teacherId: 1, message: 'Hello' },
+    {
+      apiKey: 'fake-key',
+      timeoutMs: 10,
+      today: '2026-12-20',
+      chatClient: async (_payload, { signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    }
+  );
+  assert.equal(timeoutReply.source, 'fallback');
+
+  // Plain lab with no hardware features + empty lab catalog branch
+  store.labs.splice(0, store.labs.length, {
+    id: 4,
+    labNumber: 'A100',
+    seatCapacity: 12,
+    hasPcs: false,
+    hasProjector: false,
+    hasLargeScreen: false,
+    hasWifi: false,
+  });
+  const plainCatalog = await chatService.reply({ teacherId: 1, message: 'List labs' });
+  assert.match(plainCatalog.reply, /Lab A100 \(id=4, 12 seats\)/);
+
+  store.labs.length = 0;
+  const emptyCatalog = await chatService.reply({ teacherId: 1, message: 'List labs' }, { today: '2026-12-20' });
+  assert.match(emptyCatalog.reply, /No labs are configured yet/);
 });
 
 test('MCP handler supports lab_list, lab_availability, and requires MCP_TOKEN for lab_booking', async () => {
@@ -322,6 +503,7 @@ test('HTTP routes handle health, auth, suggest-class, and Google OAuth callback'
     config: {
       geminiApiKey: 'fake-key',
       modelClient: async () => 'Workshop / Group Project',
+      chatClient: async () => JSON.stringify({ reply: 'Here are the labs.', action: null }),
       googleClientId: 'cid',
       googleClientSecret: 'csecret',
       publicBaseUrl: 'http://localhost:3000',
@@ -362,6 +544,29 @@ test('HTTP routes handle health, auth, suggest-class, and Google OAuth callback'
     assert.equal(suggest.status, 200);
     const suggestBody = await suggest.json();
     assert.equal(suggestBody.suggestion, 'Workshop / Group Project');
+
+    const unauthChat = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'Hi' }),
+    });
+    assert.equal(unauthChat.status, 401);
+
+    const chatRes = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ message: 'List labs', context: { date: '2026-12-22' } }),
+    });
+    assert.equal(chatRes.status, 200);
+    const chatBody = await chatRes.json();
+    assert.equal(chatBody.source, 'model');
+
+    const badChat = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ message: '' }),
+    });
+    assert.equal(badChat.status, 400);
 
     const logout = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
     assert.equal(logout.status, 200);

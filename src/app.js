@@ -4,7 +4,9 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { createAuthRoutes } from './routes/authRoutes.js';
 import { createBookingsRoutes } from './routes/bookingsRoutes.js';
+import { createChatRoutes } from './routes/chatRoutes.js';
 import { createLabsRoutes } from './routes/labsRoutes.js';
+import { createChatService } from './services/chatService.js';
 import { AppError } from './services/errors.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -13,7 +15,8 @@ const PUBLIC_DIR = path.resolve(__dirname, '../public');
 /**
  * Create the Express application with injected services.
  */
-export function createApp({ authService, labsService, bookingsService, config = {} }) {
+export function createApp({ authService, labsService, bookingsService, chatService, config = {} }) {
+  const resolvedChatService = chatService || createChatService({ labsService });
   const app = express();
   app.use(express.json());
   app.use(cookieParser());
@@ -52,6 +55,7 @@ export function createApp({ authService, labsService, bookingsService, config = 
   app.use('/api/auth', createAuthRoutes({ authService, config }));
   app.use('/api/labs', requireApiAuth, createLabsRoutes({ labsService, config }));
   app.use('/api/bookings', requireApiAuth, createBookingsRoutes({ bookingsService }));
+  app.use('/api/chat', requireApiAuth, createChatRoutes({ chatService: resolvedChatService, config }));
 
   // Page routes
   app.get('/', (req, res) => {

@@ -22,19 +22,16 @@ export function deterministicFallback(lab) {
 }
 
 /**
- * Default Gemini 2.5 Flash text client using built-in fetch.
+ * Send a generateContent request to the configured Gemini model and return text.
  */
-export async function defaultGeminiClient(prompt, { apiKey, modelName, signal }) {
+async function postToGemini(body, { apiKey, modelName, signal }) {
   const model = modelName || 'gemini-2.5-flash';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 40 },
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     throw new Error(`Gemini API returned ${res.status}`);
@@ -45,6 +42,38 @@ export async function defaultGeminiClient(prompt, { apiKey, modelName, signal })
   } catch {
     return '';
   }
+}
+
+/**
+ * Default Gemini 2.5 Flash text client using built-in fetch.
+ */
+export async function defaultGeminiClient(prompt, options) {
+  return postToGemini(
+    {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 40 },
+    },
+    options
+  );
+}
+
+/**
+ * Default Gemini 2.5 Flash chat client returning structured JSON text.
+ * Only sanitized lab/schedule context and chat text are sent — no personal data leaves the app.
+ */
+export async function defaultGeminiChatClient({ systemPrompt, contents }, options) {
+  return postToGemini(
+    {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents,
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 350,
+        responseMimeType: 'application/json',
+      },
+    },
+    options
+  );
 }
 
 /**

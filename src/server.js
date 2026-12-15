@@ -8,6 +8,7 @@ import { createSessionsData } from './data/sessionsData.js';
 import { createTeachersData } from './data/teachersData.js';
 import { createAuthService } from './services/authService.js';
 import { createBookingsService } from './services/bookingsService.js';
+import { createChatService } from './services/chatService.js';
 import { createLabsService } from './services/labsService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -31,8 +32,9 @@ async function start() {
   const authService = createAuthService({ teachersData, sessionsData });
   const labsService = createLabsService({ labsData, bookingsData });
   const bookingsService = createBookingsService({ labsData, bookingsData });
+  const chatService = createChatService({ labsService });
 
-  const app = createApp({ authService, labsService, bookingsService });
+  const app = createApp({ authService, labsService, bookingsService, chatService });
   app.listen(port, () => {
     console.log(`Le_Booker-v1 listening on http://localhost:${port}`);
   });

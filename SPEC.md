@@ -25,10 +25,10 @@ Lab booking.
 <!-- Which model, which modality, and what it does for a user.
      Name three things or the check fails: the input it receives, the output it produces,
      and what happens when the model is slow, rate-limited or wrong. -->
-- Model: Gemini 2.5 Flash, text, called from `src/services/classSuggestionService.js` and nowhere else.
-- Input: The lab's seating capacity and hardware specs (PCs, projector, large screen, WiFi). No personal or user data leaves the app.
-- Output: a suggested type of class most suited for this lab, validated against a fixed list of allowed class types.
-- When it fails: no key, a timeout or a 429 all return a deterministic fallback (leaving the AI suggestion blank with a note saying it could not be generated). Nothing is ever saved without the teacher pressing book, and any model output outside the allowed class types is rejected and replaced by the fallback.
+- Model: Gemini 2.5 Flash, text, called exclusively via `src/services/classSuggestionService.js` (for class-type suggestions and for `src/services/chatService.js` powering the in-app Lab Assistant chat bubble).
+- Input: For class suggestions, only the lab's seating capacity and hardware specs; for the Lab Assistant chat (`POST /api/chat`), the signed-in teacher's question, recent chat turns, and anonymized lab catalog/free-hour availability (no teacher email, name, or session token leaves the app, and prompts are never logged).
+- Output: A suggested class type validated against a fixed list of allowed class types, or a grounded chat reply plus an optional `proposedAction` (`book`) verified against live lab/slot availability.
+- When it fails: No key, a timeout, invalid output, or a 429 all return a deterministic rule-based fallback. Nothing is ever saved without the teacher explicitly confirming (pressing book or Confirm booking in the chat bubble), and any model-proposed booking for an invalid or already-booked slot is rejected against real data.
 
 ## Auth
 <!-- Local sign-in plus at least one provider. Say how an account signing in both ways stays one account. -->
@@ -48,7 +48,7 @@ Lab booking.
 
 ## UI
 <!-- Stack, and the three or more screens. The graded checklist lives in docs/UI.md. -->
-Plain HTML, CSS, and vanilla JavaScript served by Express (`public/`). Three screens: sign in (`/login`), the list of all labs (`/labs`), and one lab with its specs, 1-hour timeslots, book/cancel actions, and AI class-type suggestion (`/labs/:id`). The checklist is in `docs/UI.md`.
+Plain HTML, CSS, and vanilla JavaScript served by Express (`public/`). Three screens: sign in (`/login`), the list of all labs (`/labs`), and one lab with its specs, 1-hour timeslots, book/cancel actions, and AI class-type suggestion (`/labs/:id`), plus a floating Lab Assistant chat bubble (`public/chat-bubble.js`) on authenticated pages for read Q&A and confirm-to-book proposals. The checklist is in `docs/UI.md`.
 
 ## Architecture
 <!-- Exercise 3. One request traced through every layer, naming the file for each one,
