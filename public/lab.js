@@ -75,9 +75,14 @@ function renderSlots(slots) {
     row.className = 'slot-row';
 
     const info = document.createElement('div');
-    info.innerHTML = `<strong>${slot.label}</strong> <span class="muted">${
-      slot.available ? 'Available' : `Booked by ${slot.bookedByName || 'a teacher'}`
-    }</span>`;
+    const slotLabel = document.createElement('strong');
+    slotLabel.textContent = slot.label;
+    const statusText = document.createElement('span');
+    statusText.className = 'muted';
+    statusText.textContent = slot.available
+      ? 'Available'
+      : `Booked by ${slot.bookedByName || 'a teacher'}`;
+    info.append(slotLabel, document.createTextNode(' '), statusText);
     row.appendChild(info);
 
     if (slot.available) {
@@ -192,6 +197,16 @@ suggestBtn?.addEventListener('click', async () => {
 });
 
 dateInput?.addEventListener('change', loadLabDetails);
+
+window.addEventListener('lebooker:booking-updated', (event) => {
+  const detail = event.detail;
+  if (detail && Number(detail.labId) === Number(labId)) {
+    if (detail.bookingDate && dateInput.value !== detail.bookingDate) {
+      dateInput.value = detail.bookingDate;
+    }
+    loadLabDetails();
+  }
+});
 
 (async () => {
   await fetchCurrentTeacher();
